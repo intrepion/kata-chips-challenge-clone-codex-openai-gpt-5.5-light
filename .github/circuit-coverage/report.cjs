@@ -30,18 +30,26 @@ const stageN=async i=>A.equal((await state()).level,i);
 const next=async i=>{A.equal((await state()).mode,'complete');await id('game-canvas').click();await stageN(i);};
 await id('reset-progress-button').click();await stageN(0);
 A.ok(await page.getByRole('button',{name:/5. Final Circuit/}).isDisabled());
+await move('ArrowDown');await move('ArrowRight',7);await move('ArrowUp');
+A.match((await state()).message,/exit needs 1 more chip\./);
+await id('reset-button').click();
+await page.keyboard.down('ArrowRight');await page.keyboard.down('ArrowRight');await page.keyboard.up('ArrowRight');await tick(100);
+A.equal((await state()).player.x,2,'an OS key repeat must not queue another move');
+await id('reset-button').click();
 await move('ArrowLeft');A.match((await state()).message,/wall|blocked|cannot/i);
 await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await tick(200);A.equal((await state()).player.x,3);
 await page.keyboard.press('r');A.equal((await state()).player.x,1);
 await page.keyboard.down('d');await tick(330);await page.keyboard.up('d');await tick(120);A.ok((await state()).player.x>=3);
-await id('reset-button').click();await move('ArrowRight',7);await next(1);
+await id('reset-button').click();await move('ArrowRight',7);A.equal((await state()).mode,'complete');await page.keyboard.press('ArrowRight');await stageN(1);
 await move('ArrowDown');await move('ArrowRight',4);await move('ArrowUp');A.match((await state()).message,/chips|socket/i);
 await id('reset-button').click();await move('ArrowRight',6);await next(2);
 await move('ArrowDown');await move('ArrowRight',4);await move('ArrowUp');A.match((await state()).message,/key|door/i);
 await id('reset-button').click();await move('ArrowRight',2);A.equal((await state()).keys.red,1);await move('ArrowRight',2);A.equal((await state()).keys.red,0);await move('ArrowRight',2);await next(3);
-await move('ArrowDown');await move('ArrowRight',3);A.equal((await state()).mode,'failed');await tick(1000);A.equal((await state()).mode,'ready');
+await move('ArrowDown');await move('ArrowRight',3);A.equal((await state()).mode,'failed');await page.keyboard.press('ArrowLeft');A.equal((await state()).mode,'ready');A.equal((await state()).player.x,1);
 await move('ArrowRight',2);A.equal((await state()).boots.water,true);await move('ArrowRight',4);await next(4);
 combine(await page.evaluate(()=>window.__wiggleCov));await page.reload();await page.getByRole('button',{name:/5. Final Circuit - Unlocked/}).click();await stageN(4);
+await move('ArrowDown',2);await move('ArrowRight',4);await move('ArrowUp');
+A.equal((await state()).mode,'failed','water requires boots');await tick(1000);A.equal((await state()).mode,'ready');
 await id('mute-button').click();A.equal(await id('mute-button').getAttribute('aria-pressed'),'true');
 await move('ArrowDown',2);await move('ArrowRight',9);A.equal((await state()).keys.green,0);A.ok((await state()).boots.fire);await move('ArrowRight'); A.match((await state()).message,/chip|socket/i);
 await id('mute-button').click();await id('reset-button').click();await move('ArrowDown');await move('ArrowRight',9);A.equal((await state()).keys.yellow,0);await id('reset-button').click();await move('ArrowRight',11);A.equal((await state()).mode,'complete');await tick(1000);
@@ -49,16 +57,38 @@ await page.setViewportSize({width:620,height:900});await id('reset-progress-butt
 const down=page.getByRole('button',{name:'Move down'});await down.scrollIntoViewIfNeeded();const b=await down.boundingBox();A.ok(b);
 await page.mouse.move(b.x+b.width/2,b.y+b.height/2);await page.mouse.down();await tick(400);await page.mouse.up();await tick(100);A.ok((await state()).player.y>=2);
 await down.dispatchEvent('pointercancel');await down.focus();await page.keyboard.press('Enter');await tick(100);
+await down.evaluate(button=>{button.removeAttribute('data-dir');button.click();button.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));});
 const image=await id('game-canvas').evaluate(e=>e.getContext('2d').getImageData(20,20,1,1).data[3]);A.equal(image,255);
 combine(await page.evaluate(()=>window.__wiggleCov));A.deepEqual(errors,[]);const quiet=await browser.newPage();
 quiet.on('pageerror',e=>errors.push(e.message));
 await quiet.addInitScript(()=>{Object.defineProperty(window,'AudioContext',{value:undefined});Object.defineProperty(window,'webkitAudioContext',{value:undefined});});
+const documentHTML=bodies.get('/')[1].toString();
+await quiet.route(url+'/',route=>route.fulfill({
+  contentType:'text/html',
+  body:documentHTML.replace('<script src="game.js"></script>','<svg data-dir="right" id="ignored-touch-decoration" width="1" height="1"></svg><script src="game.js"></script>'),
+}));
 await quiet.clock.install();
 await quiet.goto(url);
+await quiet.locator('#ignored-touch-decoration').dispatchEvent('click');
+A.equal(await quiet.evaluate(()=>window.__circuitFetchDebug().moves),0,'non-HTML decorations must not become controls');
 for(let step=0;step<3;step++){await quiet.keyboard.press('ArrowRight');await quiet.clock.runFor(100);}
 A.equal(await quiet.evaluate(()=>window.__circuitFetchDebug().chips.collected),1,'the game should remain playable without Web Audio');
 combine(await quiet.evaluate(()=>window.__wiggleCov));
 A.deepEqual(errors,[]);
+for(const [html,error,noContext] of [
+  [documentHTML.replace('id="game-canvas"','id="unknown-canvas"'),'Missing #game-canvas',false],
+  [documentHTML.replace('<canvas ','<div ').replace('</canvas>','</div>'),'Expected a canvas',false],
+  [documentHTML,'Canvas 2D unavailable',true],
+]){
+  const bad=await browser.newPage();
+  if(noContext)await bad.addInitScript(()=>{HTMLCanvasElement.prototype.getContext=()=>null;});
+  await bad.route(url+'/',route=>route.fulfill({contentType:'text/html',body:html}));
+  const thrown=bad.waitForEvent('pageerror');
+  await bad.goto(url);
+  A.equal((await thrown).message,error);
+  combine(await bad.evaluate(()=>window.__wiggleCov));
+  await bad.close();
+}
 if(shipped)console.log('Shipped browser scenarios passed.');
 else console.log(JSON.stringify({scope:[filename],...merge.getCoverageSummary().toJSON()},null,2));
 }finally{await browser?.close();server.close();}

@@ -24,3 +24,11 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test --grep 'plays through collection'
       - run: node scripts/verify-arcade.mjs
+      - name: Report authored browser coverage
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          npm ci --prefix .github/circuit-coverage --ignore-scripts
+          npx --prefix .github/circuit-coverage --no-install playwright install --only-shell chromium
+          npm run --prefix .github/circuit-coverage report
+          npm run --prefix .github/circuit-coverage report -- --shipped
